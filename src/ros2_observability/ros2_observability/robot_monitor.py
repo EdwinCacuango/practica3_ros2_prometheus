@@ -5,10 +5,43 @@ import rclpy
 from rclpy.node import Node
 from geometry_msgs.msg import Twist
 from std_msgs.msg import String
-from prometheus_client import Counter, Gauge, Histogram, start_http_server
+from prometheus_client import Counter, Gauge, Histogram, start_http_server, REGISTRY
 
-# Ejemplo inicial. TODO 1: definir las demás métricas del README.
+# --- TODO 1: definición de métricas ---------------------------------------
+
+# Buckets del histograma (segundos): logarítmicos de 50 µs a 50 ms.
+# El callback solo actualiza métricas en memoria (decenas de µs); los buckets
+# altos capturan picos por GC o carga. +Inf lo añade la biblioteca.
+CALLBACK_BUCKETS = (0.00005, 0.0001, 0.00025, 0.0005, 0.001,
+                    0.0025, 0.005, 0.01, 0.025, 0.05)
+
+# Motivos de comando inválido: conjunto cerrado → cardinalidad acotada (3 series).
+INVALID_REASONS = ('non_finite', 'linear_out_of_range', 'angular_out_of_range')
+
+# Counters
 MESSAGES = Counter('ros2_messages_total', 'ROS 2 messages received', ['topic'])
+INVALID_COMMANDS = Counter('ros2_invalid_commands_total',
+                           'Invalid /cmd_vel commands observed by the monitor', ['reason'])
+ROBOT_ERRORS = Counter('ros2_robot_errors_total',
+                       'Controller error increments observed in /robot/status')
+
+# Gauges que NO se publican hasta tener un dato válido (registry=None):
+# así "sin datos" (serie ausente) no se confunde con "valor 0".
+LINEAR_VELOCITY = Gauge('ros2_linear_velocity_mps',
+                        'Last requested linear velocity (m/s)', registry=None)
+ANGULAR_VELOCITY = Gauge('ros2_angular_velocity_radps',
+                         'Last requested angular velocity (rad/s)', registry=None)
+BATTERY = Gauge('ros2_robot_battery_percent',
+                'Simulated battery level from last valid status (%)', registry=None)
+
+# Gauge de timestamp: se inicializa en TODO 2.
+LAST_COMMAND_TIMESTAMP = Gauge('ros2_last_message_timestamp_seconds',
+                               'Unix time of the last /cmd_vel command received')
+
+# Histogram
+CALLBACK_DURATION = Histogram('ros2_callback_duration_seconds',
+                              'Processing time of the /cmd_vel callback (not end-to-end latency)',
+                              buckets=CALLBACK_BUCKETS)
 
 class RobotMonitor(Node):
     def __init__(self):
@@ -18,9 +51,28 @@ class RobotMonitor(Node):
         self.status_subscription = self.create_subscription(String, '/robot/status', self.status_callback, 10)
         MESSAGES.labels(topic='/cmd_vel')
         MESSAGES.labels(topic='/robot/status')
+
         # TODO 2: inicializar métricas y estado de seguimiento.
+        # Counters con etiquetas: crear las series a 0 para que increase()
+        # detecte el primer incremento (si la serie naciera en 1, no se vería).
+        for reason in INVALID_REASONS:
+            INVALID_COMMANDS.labels(reason=reason)
+        # Timestamp: se inicializa con el arranque del monitor. Significado:
+        # "último comando, o arranque del monitor si aún no hubo ninguno".
+        # Evita un time()-0 enorme al inicio y permite detectar un publicador
+        # que nunca llega a arrancar.
+        LAST_COMMAND_TIMESTAMP.set(time.time())
+        # Gauges diferidos (velocidades, batería) ya publicados en /metrics.
+        self._published_gauges = set()
+
         start_http_server(8000, addr='127.0.0.1')
         self.get_logger().info('Exporter listening on localhost:8000')
+
+    def _publish_gauge(self, gauge):
+        """Publica en /metrics un Gauge diferido la primera vez que tiene dato válido."""
+        if gauge not in self._published_gauges:
+            REGISTRY.register(gauge)
+            self._published_gauges.add(gauge)
 
     def command_callback(self, msg):
         MESSAGES.labels(topic='/cmd_vel').inc()
