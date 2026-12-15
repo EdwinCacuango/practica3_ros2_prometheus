@@ -8,23 +8,13 @@ from std_msgs.msg import String
 from prometheus_client import Counter, Gauge, Histogram, start_http_server, REGISTRY
 from ros2_observability.command_validation import classify_command
 
-# --- TODO 1: definición de métricas ---------------------------------------
 
-# Buckets del histograma (segundos): logarítmicos de 50 µs a 50 ms.
-# El callback solo actualiza métricas en memoria (decenas de µs); los buckets
-# altos capturan picos por GC o carga. +Inf lo añade la biblioteca.
-CALLBACK_BUCKETS = (
-    0.00005,
-    0.0001,
-    0.00025,
-    0.0005,
-    0.001,
-    0.0025,
-    0.005,
-    0.01,
-    0.025,
-    0.05,
-)
+# Buckets del histograma (segundos), ajustados con datos reales (4e-3):
+# 7685 observaciones a 10 Hz → 90,5 % ≤ 50 µs, media ≈ 39 µs, p95 en 50–100 µs.
+# Se añaden 10 y 25 µs (resolución donde está la mayoría) y 75 µs (el p95 del
+# dashboard cae en 50–100 µs). Los buckets altos captan picos (GC, carga E4).
+CALLBACK_BUCKETS = (0.00001, 0.000025, 0.00005, 0.000075, 0.0001, 0.00025,
+                    0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05)
 
 # Motivos de comando inválido: conjunto cerrado → cardinalidad acotada (3 series).
 INVALID_REASONS = ("non_finite", "linear_out_of_range", "angular_out_of_range")
