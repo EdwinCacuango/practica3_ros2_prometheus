@@ -6,6 +6,7 @@ from rclpy.node import Node
 from geometry_msgs.msg import Twist
 from std_msgs.msg import String
 from prometheus_client import Counter, Gauge, Histogram, start_http_server, REGISTRY
+from ros2_observability.command_validation import classify_command
 
 # --- TODO 1: definición de métricas ---------------------------------------
 
@@ -75,9 +76,28 @@ class RobotMonitor(Node):
             self._published_gauges.add(gauge)
 
     def command_callback(self, msg):
-        MESSAGES.labels(topic='/cmd_vel').inc()
-        # TODO 3: instrumentar velocidad, timestamp, comandos inválidos y duración.
+        # Duración del procesamiento del callback (perf_counter, monótono).
+        # No es latencia extremo a extremo: no incluye transporte DDS ni cola.
+        with CALLBACK_DURATION.time():
+            MESSAGES.labels(topic='/cmd_vel').inc()
+            # Cualquier comando recibido (válido o no) prueba comunicación viva.
+            LAST_COMMAND_TIMESTAMP.set(time.time())
 
+            linear, angular = msg.linear.x, msg.angular.z
+
+            reason = classify_command(linear, angular)
+            if reason is not None:
+                INVALID_COMMANDS.labels(reason=reason).inc()
+
+            # Velocidades: solo valores finitos (también fuera de rango, porque
+            # es lo solicitado). Ante inf/NaN se conserva el último valor finito.
+            if math.isfinite(linear):
+                LINEAR_VELOCITY.set(linear)
+                self._publish_gauge(LINEAR_VELOCITY)
+            if math.isfinite(angular):
+                ANGULAR_VELOCITY.set(angular)
+                self._publish_gauge(ANGULAR_VELOCITY)
+                
     def status_callback(self, msg):
         MESSAGES.labels(topic='/robot/status').inc()
         # TODO 4: validar JSON, actualizar batería y contabilizar errores.

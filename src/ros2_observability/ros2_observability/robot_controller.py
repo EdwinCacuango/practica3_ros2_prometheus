@@ -1,9 +1,9 @@
 import json
-import math
 import rclpy
 from rclpy.node import Node
 from geometry_msgs.msg import Twist
 from std_msgs.msg import String
+from ros2_observability.command_validation import classify_command
 
 class RobotController(Node):
     def __init__(self):
@@ -16,10 +16,10 @@ class RobotController(Node):
         self.timer = self.create_timer(1.0, self.publish_status)
 
     def command_callback(self, msg):
-        linear, angular = msg.linear.x, msg.angular.z
-        if not math.isfinite(linear) or not math.isfinite(angular) or abs(linear) > 1.0 or abs(angular) > 2.0:
+        reason = classify_command(msg.linear.x, msg.angular.z)
+        if reason is not None:
             self.errors += 1
-            self.get_logger().warning('Invalid command rejected')
+            self.get_logger().warning(f'Invalid command rejected ({reason})')
             return
         self.get_logger().debug('Command accepted')
 
